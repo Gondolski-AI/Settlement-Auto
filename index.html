@@ -22,6 +22,11 @@ small{color:var(--muted)}.status{min-height:2.5rem;margin-top:8px;display:block}
 .total{font-size:clamp(1.45rem,4vw,2.8rem);font-weight:750;letter-spacing:-.055em;color:var(--mint);overflow-wrap:anywhere}
 .sub{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}.sub div{border-top:1px solid #36556a;padding-top:9px}.sub strong{display:block;overflow-wrap:anywhere}
 canvas{width:100%;height:260px;display:block}.legend{display:flex;gap:18px;font-size:.84rem;color:var(--muted);flex-wrap:wrap}.legend b{color:var(--mint)}.legend i{color:#91a9ef}
+.chart-wrap{position:relative}
+.chart-tooltip{position:absolute;top:10px;z-index:1;width:max-content;max-width:100%;padding:10px 13px;border:1px solid #36556a;border-radius:10px;background:#0a1525;box-shadow:0 6px 20px #0006;pointer-events:none;font-size:.84rem;font-variant-numeric:tabular-nums}
+.chart-tooltip strong{display:block;color:var(--mint);margin-bottom:4px}
+.chart-tooltip div{display:flex;gap:12px;justify-content:space-between}
+.chart-tooltip span{color:var(--muted)}
 details{margin-top:16px}summary{cursor:pointer}table{width:100%;margin-top:8px;border-collapse:collapse;font-size:.87rem;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:8px 3px;border-bottom:1px solid var(--line)}.scroll{overflow:auto;max-height:300px}
 .note{font-size:.83rem;margin-top:16px}.error{color:#ffafaa}
 @media(max-width:720px){main{padding:28px 14px}.layout{grid-template-columns:1fr}.panel{padding:16px}canvas{height:220px}}
@@ -47,7 +52,13 @@ details{margin-top:16px}summary{cursor:pointer}table{width:100%;margin-top:8px;b
 </section>
 <section class="panel"><h2>연도별 자산 추이</h2>
 <div class="legend"><span><b>━</b> 평가액</span><span><i>┄</i> 투자 원금</span></div>
-<canvas id="chart" role="img" aria-label="연도별 평가액과 투자 원금 비교. 아래 표에서도 확인할 수 있어."></canvas>
+<div class="chart-wrap"><canvas id="chart" role="img" aria-label="연도별 평가액과 투자 원금 비교. 아래 표에서도 확인할 수 있어."></canvas>
+<div id="chart-tooltip" class="chart-tooltip" hidden>
+<strong id="hover-year"></strong>
+<div><span>평가액</span><b id="hover-balance"></b></div>
+<div><span>투자 원금</span><b id="hover-principal"></b></div>
+<div><span>투자 수익금</span><b id="hover-profit"></b></div>
+</div></div>
 <details><summary>연도별 금액 보기</summary><div class="scroll"><table><thead><tr><th>경과</th><th>투자 원금</th><th>평가액</th></tr></thead><tbody id="rows"></tbody></table></div></details>
 </section>
 <p class="note">일시금은 시작할 때, 월 납입금은 매월 말에 투자한다고 가정해. 연 수익률을 월 복리로 환산하며 세금, 수수료, 환율 변화는 제외해.</p>
@@ -63,6 +74,8 @@ const fields = Object.keys(defaults);
 const numbers = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
 const won = value => numbers.format(value) + "원";
 let series = [];
+let hoveredYear = null;
+let plot = null;
 let storageAvailable = true;
 
 function project({initial, contribution, years, rate}) {
@@ -94,6 +107,7 @@ function draw() {
   const c = canvas.getContext("2d");
   c.scale(ratio, ratio);
   const left = 63, top = 18, right = width - 12, bottom = height - 27;
+  plot = {left, top, right, bottom};
   const limit = Math.max(1, ...series.map(p => Math.max(p.balance, p.principal)));
   const x = year => left + (right - left) * year / series.at(-1).year;
   const y = value => bottom - (bottom - top) * value / limit;
@@ -122,6 +136,56 @@ function draw() {
     });
     c.stroke();
   }
+  const tooltip = get("chart-tooltip");
+  if (hoveredYear === null) {
+    tooltip.hidden = true;
+    return;
+  }
+  const point = series[Math.min(hoveredYear, series.length - 1)];
+  const selectedX = x(point.year);
+  c.setLineDash([4, 4]);
+  c.strokeStyle = "#8195af";
+  c.lineWidth = 1;
+  c.beginPath();
+  c.moveTo(selectedX, top);
+  c.lineTo(selectedX, bottom);
+  c.stroke();
+  c.setLineDash([]);
+  for (const [value, color] of [[point.principal, "#91a9ef"], [point.balance, "#5ce4c7"]]) {
+    c.fillStyle = color;
+    c.beginPath();
+    c.arc(selectedX, y(value), 4, 0, 2 * Math.PI);
+    c.fill();
+  }
+  const gain = point.balance - point.principal;
+  get("hover-year").textContent = point.year === 0 ? "투자 시작" : point.year + "년차";
+  get("hover-balance").textContent = won(point.balance);
+  get("hover-principal").textContent = won(point.principal);
+  get("hover-profit").textContent = (gain > 0 ? "+" : "") + won(gain);
+  tooltip.hidden = false;
+  const wanted = selectedX + tooltip.offsetWidth + 12 <= width
+    ? selectedX + 12 : selectedX - tooltip.offsetWidth - 12;
+  tooltip.style.left = Math.max(0, wanted) + "px";
+}
+
+function selectYear(event) {
+  if (!plot || !series.length) return;
+  const rect = get("chart").getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const next = x >= plot.left - 5 && x <= plot.right + 5 && y >= plot.top - 5 && y <= plot.bottom + 5
+    ? Math.min(series.length - 1, Math.max(0, Math.round((x - plot.left) / (plot.right - plot.left) * (series.length - 1))))
+    : null;
+  if (hoveredYear !== next) {
+    hoveredYear = next;
+    draw();
+  }
+}
+
+function clearYear() {
+  if (hoveredYear === null) return;
+  hoveredYear = null;
+  draw();
 }
 
 function update() {
@@ -175,6 +239,10 @@ fields.forEach(id => get(id).addEventListener("input", update));
   if (input.getAttribute("aria-invalid") === "false") input.value = numbers.format(Number(input.value.replaceAll(",", "")));
 }));
 get("reset").addEventListener("click", () => { showInputs(defaults); update(); });
+get("chart").addEventListener("pointermove", selectYear);
+get("chart").addEventListener("pointerdown", selectYear);
+get("chart").addEventListener("pointerleave", clearYear);
+get("chart").addEventListener("pointercancel", clearYear);
 new ResizeObserver(() => { if (series.length) draw(); }).observe(get("chart"));
 </script>
 </body>
